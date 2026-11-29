@@ -392,7 +392,8 @@ impl GlobalState {
                             ));
                         }
                         PrimeCachesProgress::End { cancelled } => {
-                            self.analysis_host.trigger_garbage_collection();
+                            // A collection cancels running queries, including push diagnostics.
+                            self.last_gc_revision = None;
                             self.prime_caches_queue.op_completed(());
                             if cancelled {
                                 self.prime_caches_queue
@@ -580,11 +581,12 @@ impl GlobalState {
             // no work is currently being done, now we can block a bit and clean up our garbage
             if self.task_pool.handle.is_empty()
                 && self.fmt_pool.handle.is_empty()
-                && current_revision != self.last_gc_revision
+                && self.last_gc_revision != Some(current_revision)
             {
                 let gc_start = Instant::now();
                 self.analysis_host.trigger_garbage_collection();
-                self.last_gc_revision = self.analysis_host.raw_database().nonce_and_revision().1;
+                self.last_gc_revision =
+                    Some(self.analysis_host.raw_database().nonce_and_revision().1);
                 gc_elapsed = Some(gc_start.elapsed());
             }
         }
@@ -1482,5 +1484,34 @@ impl GlobalState {
             .on_sync_mut::<lsp_ext::RunFlycheckNotification>(handlers::handle_run_flycheck)
             .on_sync_mut::<lsp_ext::AbortRunTestNotification>(handlers::handle_abort_run_test)
             .finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn cache_priming_defers_gc_during_background_work() {
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let root = AbsPathBuf::assert_utf8(std::env::current_dir().unwrap());
+        let mut state =
+            GlobalState::new(sender, Config::new(root, Default::default(), Vec::new(), None));
+        state.prime_caches_queue.request_op("test".to_owned(), ());
+        assert!(state.prime_caches_queue.should_start_op().is_some());
+
+        let (finish_task, wait) = crossbeam_channel::bounded::<()>(0);
+        state.task_pool.handle.spawn_with_sender(ThreadIntent::Worker, move |_| {
+            let _ = wait.recv();
+        });
+
+        let revision = state.analysis_host.raw_database().nonce_and_revision().1;
+        state.handle_event(Event::Task(Task::PrimeCaches(PrimeCachesProgress::End {
+            cancelled: false,
+        })));
+        drop(finish_task);
+
+        assert_eq!(state.analysis_host.raw_database().nonce_and_revision().1, revision);
     }
 }

@@ -199,7 +199,8 @@ pub(crate) struct GlobalState {
     pub(crate) incomplete_crate_graph: bool,
 
     pub(crate) minicore: MiniCoreRustAnalyzerInternalOnly,
-    pub(crate) last_gc_revision: Revision,
+    /// `None` means cache priming requested a collection at the next idle turn.
+    pub(crate) last_gc_revision: Option<Revision>,
 }
 
 // FIXME: This should move to the VFS once the rewrite is done.
@@ -262,7 +263,7 @@ impl GlobalState {
 
         let (discover_sender, discover_receiver) = unbounded();
 
-        let last_gc_revision = analysis_host.raw_database().nonce_and_revision().1;
+        let last_gc_revision = Some(analysis_host.raw_database().nonce_and_revision().1);
 
         let mut this = GlobalState {
             sender,
